@@ -84,6 +84,10 @@ function throttle(fn, ms) {
   };
 }
 
+import { initCalendarPanel } from "./components/calendarPanel.js";
+import { initReminderManager } from "./utils/reminderManager.js";
+import { calendarStore } from "./utils/calendarStore.js";
+
 /* ============================
    TOPIC CATEGORY & REGION SYSTEM
    ============================ */
@@ -3325,27 +3329,77 @@ function toUiEvent(event) {
   };
 }
 
+
 async function loadEvents() {
+  const city = document.getElementById("event-city-filter")?.value || "Tümü";
+  const category = document.getElementById("event-cat-filter")?.value || "Tümü";
+  const dateFilter = document.getElementById("event-date-filter")?.value || "Bu Hafta";
+  const q = document.getElementById("event-search-input")?.value || "";
+  
   if (!state.usingApi) {
-    state.events = state.data.briefs.map((item, index) => toUiEvent({
+    // Basic fallback for demo mode without backend
+    state.events = state.data.briefs.map((item, index) => ({
       id: `mock_event_${index}`,
       title: item.title,
-      category: item.type,
-      summary: item.body,
-      description: item.body,
-      date: new Date().toISOString()
+      category: "Konser",
+      startDate: new Date().toISOString(),
+      venueName: item.sourceProvider || "Zorlu PSM",
+      city: "İstanbul",
+      priceMin: 500,
+      imageUrl: "https://images.unsplash.com/photo-1459749411175-04bf5292ceea?auto=format&fit=crop&q=80&w=800",
+      sourceName: "Biletix",
+      sources: [{ name: "Biletix", ticketUrl: "#" }]
     }));
+    renderEvents();
     return;
   }
+
+  const queryParams = new URLSearchParams({
+    city,
+    category,
+    dateFilter,
+    q
+  });
+
   try {
-    const params = new URLSearchParams({
-      city: state.eventFilters.city,
-      type: state.eventFilters.type
-    });
-    const payload = await api(`/api/events?${params.toString()}`);
-    state.events = payload.events.map(toUiEvent);
-  } catch { state.events = []; }
+    const res = await api(`/api/events?${queryParams.toString()}`);
+    if (res.success) {
+      state.events = res.events;
+    } else {
+      state.events = [];
+    }
+  } catch (error) {
+    console.warn("Etkinlikler yüklenemedi", error);
+    state.events = [];
+  }
+  
+  renderEvents();
 }
+
+// Add event listeners for filters
+function initEventFilters() {
+  const filters = ["event-city-filter", "event-cat-filter", "event-date-filter"];
+  filters.forEach(id => {
+    document.getElementById(id)?.addEventListener("change", () => loadEvents());
+  });
+  
+  let debounceTimer;
+  document.getElementById("event-search-input")?.addEventListener("input", () => {
+    clearTimeout(debounceTimer);
+    debounceTimer = setTimeout(loadEvents, 300);
+  });
+  
+  document.getElementById("event-clear-filters")?.addEventListener("click", () => {
+    document.getElementById("event-city-filter").value = "Tümü";
+    document.getElementById("event-cat-filter").value = "Tümü";
+    document.getElementById("event-date-filter").value = "Bu Hafta";
+    document.getElementById("event-search-input").value = "";
+    loadEvents();
+  });
+}
+
+// Ensure initEventFilters runs
+setTimeout(initEventFilters, 1000);
 
 function renderEvents() {
   briefList.innerHTML = state.events.map((item) => `
@@ -3367,7 +3421,10 @@ function renderEvents() {
         <div class="event-actions">
           <button data-event-action="detail" data-id="${escapeHtml(item.id)}">Detay</button>
           ${item.ticketUrl ? `<a class="ticket-link" href="${escapeHtml(item.ticketUrl)}" target="_blank" rel="noopener">Bilet Al</a>` : ""}
-          <button data-event-action="read" data-id="${escapeHtml(item.id)}">${item.read ? "Okundu" : "Okundu İşaretle"}</button>
+          ${calendarStore.isEventInCalendarSync(item.id) 
+            ? `<button class="btn-in-calendar" disabled style="background:#fef2f2; color:#e11d48; opacity:0.8; border-color:#fef2f2;"><i class="fa-solid fa-check"></i> Takvimde</button>`
+            : `<button data-event-action="add-to-calendar" data-id="${escapeHtml(item.id)}"><i class="fa-regular fa-calendar-plus"></i> Takvime Ekle</button>`
+          }
           <button data-event-action="reminder" data-id="${escapeHtml(item.id)}">${item.reminder ? "Hatırlatıcı Açık" : "Hatırlat"}</button>
           <button data-event-action="dismiss" data-id="${escapeHtml(item.id)}">Gizle</button>
         </div>
@@ -3409,6 +3466,23 @@ async function handleEventAction(action, eventId) {
   const event = state.events.find((item) => String(item.id) === String(eventId));
   if (!event) return;
   if (action === "detail") { showEventDetail(event.id); return; }
+  if (action === "add-to-calendar") {
+    if (window.openAddCalendarModal) {
+      window.openAddCalendarModal({
+        eventId: String(event.id),
+        title: event.title,
+        description: event.description || event.summary,
+        location: event.venue + (event.city ? ", " + event.city : ""),
+        eventDate: event.date,
+        eventTime: event.date ? new Date(event.date).toTimeString().slice(0, 5) : "",
+        source: event.sourceProvider || event.notificationStatus,
+        image: event.imageUrl,
+        category: event.category,
+        url: event.ticketUrl
+      });
+    }
+    return;
+  }
   try {
     if (action === "read") {
       if (state.usingApi) await api(`/api/events/${event.id}/read`, { method: "POST", body: "{}" });

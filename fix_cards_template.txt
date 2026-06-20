@@ -1,0 +1,80 @@
+function renderArticleCardHtml(article) {
+  const category = inferArticleCategory(article);
+  const subcategory = inferArticleSubcategory({ ...article, category });
+  const color = categoryColor(category);
+  const score = articleInterestScore(article);
+  const sourceUrl = article.sourceUrl || article.url || "";
+  
+  // Use localized title and summary based on UI language
+  const localTitle = getLocalizedText(article, "title", article.title || "Başlıksız haber");
+  const localSummary = getLocalizedText(article, "summary", article.summary || article.description || "");
+  const noTextLabel = state.uiLanguage === "en" ? "Text unavailable." : "Metin bulunamadı.";
+
+  const relatedSources = article.relatedSources || getSimilarArticles(article) || [];
+  const relatedCount = relatedSources.length;
+  
+  let relatedSourcesHtml = "";
+  if (relatedCount > 0) {
+    const displayedSources = relatedSources.slice(0, 5);
+    const hiddenCount = relatedCount > 5 ? relatedCount - 5 : 0;
+    
+    relatedSourcesHtml = `
+      <div style="display: flex; gap: 4px; align-items: center; margin-left: auto;">
+        ${displayedSources.map(rs => {
+          const rsUrl = rs.url || rs.sourceUrl || "";
+          const rsName = rs.sourceName || rs.source || "Kaynak";
+          return `<div title="${escapeHtml(rsName)}" style="width:20px; height:20px;">${renderSourceLogoHtml(rs, rsUrl, rsName, 20)}</div>`;
+        }).join("")}
+        ${hiddenCount > 0 ? `<span style="font-size: 10px; font-weight: 700; color: #64748b; background: #f1f5f9; padding: 2px 4px; border-radius: 4px;">+${hiddenCount}</span>` : ""}
+      </div>
+    `;
+  }
+
+  const categoryIcon = articleCategoryIcon(category);
+
+  return `
+    <article class="news-card" style="--cat-color: ${color}">
+      <div class="news-card-image-wrap">
+        ${article.imageUrl ? `
+          <img class="news-card-image" src="${escapeHtml(article.imageUrl)}" alt="Haber Görseli" onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';">
+          <div class="news-card-placeholder" style="display:none;">
+            <i class="fa-solid ${categoryIcon}"></i>
+          </div>
+        ` : `
+          <div class="news-card-placeholder">
+            <i class="fa-solid ${categoryIcon}"></i>
+          </div>
+        `}
+      </div>
+      <div class="news-card-body">
+        <div class="news-card-meta-row">
+          <span class="news-chip" style="background: ${color}15; color: ${color};">${escapeHtml(category)}</span>
+          ${subcategory && subcategory !== 'Tümü' ? `
+            <span class="news-chip" style="background: #f1f5f9; color: #475569;">${escapeHtml(subcategory)}</span>
+          ` : ''}
+          <span class="news-chip" style="background: #fff1f2; color: #e11d48; margin-left: auto;"><i class="fa-solid fa-fire" style="margin-right:4px;"></i>%${score}</span>
+        </div>
+        <h3 class="news-card-title">
+          <button type="button" class="title-link" data-action="detail" data-id="${escapeHtml(String(article.id))}">${escapeHtml(localTitle)}</button>
+        </h3>
+        <p class="news-card-summary">${escapeHtml(article.contentSnippet || trimSummary(localSummary || noTextLabel, 150))}</p>
+        <div class="news-card-footer">
+          <div class="news-card-source-info">
+            <div style="width:24px; height:24px;">${renderSourceLogoHtml(article, sourceUrl, article.sourceName || article.source || "Kaynak", 24)}</div>
+            <span style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100px;">${escapeHtml(article.sourceName || article.source || "Kaynak yok")}</span>
+            ${relatedSourcesHtml}
+          </div>
+          <div class="news-card-actions">
+            <span><i class="fa-regular fa-clock" style="margin-right:4px;"></i>${escapeHtml(article.readTime || "3 dk")}</span>
+            <button type="button" class="news-card-btn ${article.bookmarked ? 'bookmarked' : ''}" data-action="bookmark" data-id="${escapeHtml(String(article.id))}" title="Kaydet">
+              <i class="${article.bookmarked ? "fa-solid" : "fa-regular"} fa-bookmark"></i>
+            </button>
+            <div style="display:flex; gap:6px;">
+               <a href="https://api.whatsapp.com/send?text=${encodeURIComponent((article.title || '') + ' - ' + sourceUrl)}" target="_blank" rel="noopener noreferrer" class="news-card-btn" style="color: #25D366;" title="WhatsApp'ta Paylaş"><i class="fa-brands fa-whatsapp"></i></a>
+            </div>
+          </div>
+        </div>
+      </div>
+    </article>
+  `;
+}

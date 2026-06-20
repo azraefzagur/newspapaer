@@ -2,6 +2,7 @@ const http = require("http");
 const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
+const eventAggregator = require("./server/events/eventAggregator");
 const zlib = require("zlib");
 const childProcess = require("child_process");
 const { URL } = require("url");
@@ -598,6 +599,7 @@ function normalizeDb(db) {
     : defaultInstitutionalEvents();
   db.eventReadStatus = Array.isArray(db.eventReadStatus) ? db.eventReadStatus : [];
   db.eventReminders = Array.isArray(db.eventReminders) ? db.eventReminders : [];
+  db.calendarEvents = Array.isArray(db.calendarEvents) ? db.calendarEvents : [];
   db.hiddenEvents = Array.isArray(db.hiddenEvents) ? db.hiddenEvents : [];
   db.savedSearches = Array.isArray(db.savedSearches) ? db.savedSearches : [];
   db.financePreferences = db.financePreferences && typeof db.financePreferences === "object" ? db.financePreferences : {};
@@ -7444,6 +7446,183 @@ async function handleApi(req, res, url) {
     } catch {
       return json(res, 200, { lat: 41.0082, lon: 28.9784, name: q });
     }
+  }
+
+  
+  
+  // ===================== NEW EVENTS API =====================
+  if (url.pathname.startsWith("/api/events")) {
+    if (req.method === "GET" && url.pathname === "/api/events") {
+      const city = url.searchParams.get("city") || "";
+      const category = url.searchParams.get("category") || "";
+      const dateFilter = url.searchParams.get("dateFilter") || "";
+      const q = (url.searchParams.get("q") || "").toLowerCase();
+      
+      let events = await eventAggregator.getEvents();
+      
+      if (city && city !== "Tümü") {
+        events = events.filter(e => e.city.toLowerCase() === city.toLowerCase());
+      }
+      if (category && category !== "Tümü") {
+        events = events.filter(e => e.category === category);
+      }
+      if (q) {
+        events = events.filter(e => 
+          e.title.toLowerCase().includes(q) || 
+          (e.venueName && e.venueName.toLowerCase().includes(q))
+        );
+      }
+      
+      const today = new Date();
+      today.setHours(0,0,0,0);
+      
+      if (dateFilter) {
+        if (dateFilter === "Bugün") {
+          const todayStr = today.toISOString().slice(0, 10);
+          events = events.filter(e => e.startDate.startsWith(todayStr));
+        } else if (dateFilter === "Bu Hafta") {
+          const endOfWeek = new Date(today);
+          endOfWeek.setDate(today.getDate() + (7 - today.getDay()));
+          events = events.filter(e => new Date(e.startDate) <= endOfWeek);
+        } else if (dateFilter === "Bu Hafta Sonu") {
+          const saturday = new Date(today);
+          saturday.setDate(today.getDate() + (6 - today.getDay()));
+          const sunday = new Date(today);
+          sunday.setDate(today.getDate() + (7 - today.getDay()));
+          const satStr = saturday.toISOString().slice(0, 10);
+          const sunStr = sunday.toISOString().slice(0, 10);
+          events = events.filter(e => e.startDate.startsWith(satStr) || e.startDate.startsWith(sunStr));
+        } else if (dateFilter === "Bu Ay") {
+          const monthStr = today.toISOString().slice(0, 7); // YYYY-MM
+          events = events.filter(e => e.startDate.startsWith(monthStr));
+        }
+      }
+      
+      // Sort by date
+      events.sort((a, b) => new Date(a.startDate) - new Date(b.startDate));
+      
+      return json(res, 200, { success: true, events, total: events.length });
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/events/refresh") {
+      const freshEvents = await eventAggregator.getEvents(true);
+      return json(res, 200, { success: true, message: "Etkinlikler güncellendi", total: freshEvents.length });
+    }
+
+    if (req.method === "GET" && url.pathname.match(/^\/api\/events\/[^/]+$/)) {
+      const id = url.pathname.split("/")[3];
+      const events = await eventAggregator.getEvents();
+      const ev = events.find(e => e.id === id);
+      if (ev) return json(res, 200, { success: true, event: ev });
+      return json(res, 404, { success: false, message: "Etkinlik bulunamadı." });
+    }
+  }
+
+  // ===================== CALENDAR API =====================
+  if (url.pathname.startsWith("/api/calendar/")) {
+    if (req.method === "GET" && url.pathname === "/api/calendar/events") {
+      const userEvents = (db.calendarEvents || []).filter(e => e.userId === userId);
+      return json(res, 200, { success: true, events: userEvents });
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/calendar/events") {
+      const body = await readBody(req);
+      const { eventId, title, description, location, eventDate, eventTime, source, image, category, url: eventUrl, userNote, reminderAt } = body;
+      
+      if (!eventId || !title) {
+        return json(res, 400, { success: false, message: "Eksik bilgi." });
+      }
+
+      // Check if already exists for this user
+      if ((db.calendarEvents || []).some(e => e.userId === userId && e.eventId === eventId)) {
+        return json(res, 400, { success: false, message: "Bu etkinlik zaten takviminizde var." });
+      }
+
+      const newEvent = {
+        id: "cal_" + crypto.randomUUID().split("-").join(""),
+        userId,
+        eventId,
+        title,
+        description: description || "",
+        location: location || "",
+        eventDate: eventDate || "",
+        eventTime: eventTime || "",
+        source: source || "",
+        image: image || "",
+        category: category || "",
+        url: eventUrl || "",
+        userNote: userNote || "",
+        reminderAt: reminderAt || null,
+        reminderEnabled: !!reminderAt,
+        reminderSent: false,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString()
+      };
+
+      db.calendarEvents.push(newEvent);
+      writeDb(db);
+      return json(res, 201, { success: true, event: newEvent });
+    }
+
+    if (req.method === "PATCH" && url.pathname.match(/^\/api\/calendar\/events\/[^/]+$/)) {
+      const calId = url.pathname.split("/")[4];
+      const body = await readBody(req);
+      const ev = (db.calendarEvents || []).find(e => e.id === calId && e.userId === userId);
+      if (!ev) return json(res, 404, { success: false, message: "Takvim etkinliği bulunamadı." });
+      
+      if (body.userNote !== undefined) ev.userNote = body.userNote;
+      if (body.reminderAt !== undefined) {
+        ev.reminderAt = body.reminderAt;
+        ev.reminderEnabled = !!body.reminderAt;
+        ev.reminderSent = false;
+      }
+      ev.updatedAt = new Date().toISOString();
+      writeDb(db);
+      return json(res, 200, { success: true, event: ev });
+    }
+
+    if (req.method === "DELETE" && url.pathname.match(/^\/api\/calendar\/events\/[^/]+$/)) {
+      const calId = url.pathname.split("/")[4];
+      const index = (db.calendarEvents || []).findIndex(e => e.id === calId && e.userId === userId);
+      if (index !== -1) {
+        db.calendarEvents.splice(index, 1);
+        writeDb(db);
+      }
+      return json(res, 200, { success: true });
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/calendar/reminders/due") {
+      const now = new Date();
+      const dueReminders = (db.calendarEvents || []).filter(e => 
+        e.userId === userId && 
+        e.reminderEnabled && 
+        !e.reminderSent && 
+        e.reminderAt && 
+        new Date(e.reminderAt) <= now
+      );
+      
+      for (const ev of dueReminders) {
+        ev.reminderSent = true;
+        // Optionally create a notification
+        const notification = {
+          id: `notif_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+          userId: ev.userId,
+          type: "calendar_reminder",
+          title: "Etkinlik Hatırlatıcı",
+          message: `"${ev.title}" etkinliği yaklaşıyor.`,
+          relatedEventId: ev.eventId,
+          read: false,
+          createdAt: new Date().toISOString()
+        };
+        db.notifications = db.notifications || [];
+        db.notifications.push(notification);
+      }
+      if (dueReminders.length > 0) writeDb(db);
+      
+      return json(res, 200, { success: true, reminders: dueReminders });
+    }
+    
+    return json(res, 404, { success: false, message: "Calendar API endpoint not found" });
   }
 
   // ===================== ADMIN PANEL =====================
